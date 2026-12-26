@@ -73,8 +73,8 @@ The owner's decisions come first. Each one is recommended, not decided. The slic
   - (c) Nothing below the newest snapshot, as now.
 - **Recommended: (b), by default 7 days and 8 GB, whichever comes first.**
   - The oldest sealed segment goes first, and status shows the first index kept.
-  - Disk at about 1 KB an entry (the study): 43 MB a day at 0.5 entries a second, 173 MB at 2, 0.86 GB at 10, 1.0 GB at the home cluster's 12, and 26 GB at 300.
-  - So 8 GB holds a week at the home cluster, and about 7 hours at 300 entries a second. Measured in slice 2, the stage 1 script's entries take 1.3 to 1.4 KB each, so 8 GB holds about five and a half days at 12 entries a second, and about 5.5 hours at 300. The defaults stay.
+  - Disk at about 1 KB an entry (the study): 43 MB a day at 0.5 entries a second, 173 MB at 2, 0.86 GB at 10, 1.0 GB at a small cluster's 12, and 26 GB at 300.
+  - So 8 GB holds a week at that rate, and about 7 hours at 300 entries a second. Measured in slice 2, the stage 1 script's entries take 1.3 to 1.4 KB each, so 8 GB holds about five and a half days at 12 entries a second, and about 5.5 hours at 300. The defaults stay.
   - Format 2 adds 64 bytes a record, about 6% at 1 KB.
   - SQLite's history tables do not change and still keep everything, so history is on disk twice.
 - **What waits, with its cost.**
@@ -388,7 +388,7 @@ The builder edits none of these. The owner changes them together.
 - At the end of that same bullet, add:
   > Since entry format 2, the panicking entry halts the member instead.
 - After the torn-tail rule, add a new rule:
-  > **The log is kept, and chained.** At each snapshot, segments wholly below it are sealed into a history directory, not deleted, and are removed only under a retention setting of age and size, by default 7 days and 8 GB. Each entry record carries its payload's SHA-256 and a chain hash over the previous record's chain, its index, its term and that payload hash. The snapshot records the chain at its index, and a member verifies the chain over its live log at start. At about 1 KB an entry, the kept log grows 1.0 GB a day at the home cluster's 12 entries a second, and 26 GB a day at 300 ([store-unconstrained.md](../research/store-unconstrained.md)).
+  > **The log is kept, and chained.** At each snapshot, segments wholly below it are sealed into a history directory, not deleted, and are removed only under a retention setting of age and size, by default 7 days and 8 GB. Each entry record carries its payload's SHA-256 and a chain hash over the previous record's chain, its index, its term and that payload hash. The snapshot records the chain at its index, and a member verifies the chain over its live log at start. At about 1 KB an entry, the kept log grows 1.0 GB a day at a small cluster's 12 entries a second, and 26 GB a day at 300 ([store-unconstrained.md](../research/store-unconstrained.md)).
 - After "Decision history lives in time-partitioned tables in the same database file, dropped whole.", add:
   > A partition is keyed by top-level tenant, the kind's retention class and a window of commit time, all carried by the entry. The first build does not partition.
 - Replace "The log entry format is part of the design: tenant, kind, object identity, revision, operation, logical field values, changeset, request ID, actor and cause, with the kind revision each row follows." with:
@@ -525,7 +525,7 @@ Built in a scratch copy of HEAD (b089314) and run in the dev pod at `/work/found
 **The kept log's size per entry,** measured in step 11:
 - **All entries.** 203 entries took 291,332 bytes, 1,435 bytes an entry.
 - **The script's own applies,** without the first segment and its bootstrap: 1,335 bytes an entry on disk.
-- **The payload.** One workload put's entry is about 1.3 KB of JSON. So these entries are about 30 % above the plan's assumed 1 KB. At that size, 8 GB holds about five and a half days at the home cluster's 12 entries a second, not a week, and about 5.5 hours at 300. The defaults stay as they are.
+- **The payload.** One workload put's entry is about 1.3 KB of JSON. So these entries are about 30 % above the plan's assumed 1 KB. At that size, 8 GB holds about five and a half days at a small cluster's 12 entries a second, not a week, and about 5.5 hours at 300. The defaults stay as they are.
 - **The format's own cost** is 64 bytes a record of hashes, plus the existing 9 bytes of record header, the 17-byte envelope and the hard-state record each save writes.
 - **Not measured:** larger segments. The 4 KiB segments add a header and a hard-state record every three or so entries.
 

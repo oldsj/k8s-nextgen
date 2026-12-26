@@ -11,7 +11,7 @@ Status: done (2026-12-08). G10 (provider operation identity) was cut, as the pla
 
 ## Setup
 
-- TLA+ checked with TLC 2026.12.06 on Temurin Java 25.0.4, on the laptop (an 8-core Apple M2, 24 GB). Two TLC workers, 3 GB heap, each run boxed at 10 minutes. Other tracks' TLC runs shared the laptop, so run times are indicative only.
+- TLA+ checked with TLC 2026.12.06 on Temurin Java 25.0.4, on the laptop (8 arm64 cores, 24 GB). Two TLC workers, 3 GB heap, each run boxed at 10 minutes. Other tracks' TLC runs shared the laptop, so run times are indicative only.
 - Bounds (unless a row says otherwise): one tenant, 2 clients, quota 1, at most 4 identities, at most 2 pending entries, 1 leader change, 1 or 2 requests per client, at most 3 writes by other actors.
 - Runs were short (seconds), so by the supervisor's leave they ran as a third TLC process at one worker and a 2 GB heap, boxed at 2 minutes (`LONG=1 ./tlc.sh` restores the two-slot wait, two workers and a 10-minute box). The longest run, `combined`, took 86 s.
 - No bound reductions from the plan's list were needed.

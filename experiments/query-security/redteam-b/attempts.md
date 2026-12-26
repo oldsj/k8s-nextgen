@@ -1,6 +1,6 @@
 # Red team B (availability): attempts
 
-Attacker: `alice`; victim (second tenant): `bob`. Laptop (Apple M2, 8 cores, 24 GB), shared with other spikes: load average 10 to 24 during these runs, so latencies are noisy and the concurrency rows in particular vary run to run.
+Attacker: `alice`; victim (second tenant): `bob`. Laptop (arm64, 8 cores, 24 GB), shared with other spikes: load average 10 to 24 during these runs, so latencies are noisy and the concurrency rows in particular vary run to run.
 
 How measured:
 

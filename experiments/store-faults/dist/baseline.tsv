@@ -1,4 +1,4 @@
-# The baseline per-sync delay: etcd WAL fsync on the owner's home control
+# The baseline per-sync delay: etcd WAL fsync on a small cluster's control
 # plane, 16 days to 2026-12-08 (PLAN.md, "The disk being emulated").
 # quantile	ms	(log-linear between points)
 0	0.5

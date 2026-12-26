@@ -1,6 +1,6 @@
 # Node notes (implementer B): the agent, gVisor facts, timings, open questions
 
-For A to merge into `docs/research/spike-tracer-bullet.md`. (The plan called this file `vm/FINDINGS.md`.) All numbers come from one OrbStack Linux machine on the laptop (Apple M2, Ubuntu 24.04 arm64, kernel shared with OrbStack's VM, 8 GB given to the machine), gVisor release-20261130.0 on its default systrap platform, skopeo 1.13.3, umoci 0.4.7. One machine, small samples: read them as orders of magnitude.
+For A to merge into `docs/research/spike-tracer-bullet.md`. (The plan called this file `vm/FINDINGS.md`.) All numbers come from one OrbStack Linux machine on the laptop (arm64 laptop, Ubuntu 24.04 arm64, kernel shared with OrbStack's VM, 8 GB given to the machine), gVisor release-20261130.0 on its default systrap platform, skopeo 1.13.3, umoci 0.4.7. One machine, small samples: read them as orders of magnitude.
 
 ## What the agent does
 

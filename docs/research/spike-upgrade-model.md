@@ -23,7 +23,7 @@ Overnight spike, 2026-12-08. Track `upgrade-model`. Throwaway TLA+ model of [ADR
 
 ## Setup
 
-- The laptop: an 8-core Apple M2 with 24 GB, macOS, on a light load. TLC 2026.12.06 (`tla2tools.jar`, installed by the fencing-model track) on Temurin Java 25.0.4. Every run uses `-workers 2 -deadlock`, a 6 GB heap, and a 10-minute box. At most two TLC runs on the laptop at a time.
+- The laptop: an 8-core arm64 machine with 24 GB, macOS, on a light load. TLC 2026.12.06 (`tla2tools.jar`, installed by the fencing-model track) on Temurin Java 25.0.4. Every run uses `-workers 2 -deadlock`, a 6 GB heap, and a 10-minute box. At most two TLC runs on the laptop at a time.
 - Bounds (unless a row says otherwise): 3 members, releases 0 to 1 without agents or 0 to 2 with 2 agents, 1 or 2 rollbacks, 2 row writes, 0 or 2 controller decisions, 2 assignments, 1 away-and-rejoin, 1 restore, log length at most 14. All bounds are in action guards, none in a `CONSTRAINT`. Reductions, all stated in the results table: the agent variants (`two-*`, `away-*`) have no row writes and use symmetry over members; the restore variants have no rollbacks, so their traces show the restore and not a rollback; the liveness runs have no writes, assignments or symmetry.
 - Commands: `./mkcfg.sh NAME "INVARIANTS" KEY=VALUE...` writes `MC_NAME.cfg`; `./tlc.sh NAME` runs it; `python3 trace.py out/NAME.trace.json` prints a counterexample as numbered steps; `./run.sh` reruns every variant.
 

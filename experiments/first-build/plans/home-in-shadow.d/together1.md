@@ -1,6 +1,6 @@
-# Run log: together1, the home's services together on one 8 GiB machine
+# Run log: together1, 26 public services together on one 8 GiB machine
 
-The aim: run every service of the home that has a "runs" row in `scripts/shadow.sh`'s rows, together on one test machine of 8 GiB, add them one at a time with `together --fill`, and measure the whole. This is a plain run of the harness as it stands: no code, seed, kind or node protocol change, and no declaration changed. The service folders, the rows and the summaries stay outside the repository; this log names no service and no image, and speaks of "the 26 services", counts, figures and kinds.
+The aim: run every service that has a "runs" row in `scripts/shadow.sh`'s rows, together on one test machine of 8 GiB, add them one at a time with `together --fill`, and measure the whole. This is a plain run of the harness as it stands: no code, seed, kind or node protocol change, and no declaration changed. The service folders, the rows and the summaries stay outside the repository; this log names no service and no image, and speaks of "the 26 services", counts, figures and kinds.
 
 Base commit `ee0067d`. The only tracked file written is this one.
 
@@ -77,4 +77,4 @@ None needed.
 
 ## The feature-table sentence
 
-The 26 of the home's services that run, together, were all held by one 8 GiB machine: 4871 MiB of its memory used with 3069 MiB available, the sandboxes 4397 MiB of it, against 11264 MiB declared, at 15 to 22% of its four CPUs at rest.
+The 26 services that run, together, were all held by one 8 GiB machine: 4871 MiB of its memory used with 3069 MiB available, the sandboxes 4397 MiB of it, against 11264 MiB declared, at 15 to 22% of its four CPUs at rest.

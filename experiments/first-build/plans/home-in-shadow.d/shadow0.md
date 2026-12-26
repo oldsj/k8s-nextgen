@@ -1,6 +1,6 @@
-# Build log: shadow0, the harness of the home in shadow and three pilot services
+# Build log: shadow0, a harness for public services in shadow, and three pilots
 
-The aim: every service of the home cluster whose image is public is run from its real image on test machines, in the Sandbox class, with generated data and no credentials, and gets one row: runs; runs with a named change; or blocked on a named gap. This slice builds the harness that makes a row and runs three pilot services through it. Later slices run the rest with it. The services, their declarations and the rows stay outside the repository; the harness names no service, and this log names the pilots only by kind.
+The aim: a service whose image is public is run from its real image on test machines, in the Sandbox class, with generated data and no credentials, and gets one row: runs; runs with a named change; or blocked on a named gap. This slice builds the harness that makes a row and runs three pilot services through it. Later slices run the rest with it. The services, their declarations and the rows stay outside the repository; the harness names no service, and this log names the pilots only by kind.
 
 Base commit `5eaa2d8`, release 13 as it closed. No code, seed or protocol change: `nextgen debug seed --check` and `nextgen debug protocol --check` print ok.
 
@@ -18,17 +18,17 @@ Without `SHADOW_NODE_SSH` it prints SKIP and exits 0. The script's header is the
 
 `bash scripts/shadow.sh setup` on two fresh test machines, the node with 4 GiB, 2 CPUs and a 16 GiB data disk, the target with 2 GiB, a bundle of `5eaa2d8`: `PASS shadow setup: the node is installed by the pages, with a place for volumes and a backup target`.
 
-`bash scripts/shadow.sh NOTIFY MEDIA OBJECTS` (three folders), one run, under the laptop lock, exit 0, last line `shadow: 3 rows written, 0 of them fails`:
+`bash scripts/shadow.sh ONE TWO THREE` (three folders), one run, under the laptop lock, exit 0, last line `shadow: 3 rows written, 0 of them fails`:
 
 ```
-PASS shadow (a notification server) (a) starts: apply --wait exit 0 and every workload ready
-PASS shadow (a notification server) (b) answers: yes (200 with the text "healthy":true, straight to the instance)
-PASS shadow (a notification server) (e) memory at rest after 60 s: 24 MiB of 128 MiB declared
-PASS shadow (a media request application) (a) starts: apply --wait exit 0 and every workload ready (db and the application)
-PASS shadow (a media request application) (b) answers: yes (200 with the text "version", straight to the instance)
-PASS shadow (a media request application) (c) restart: the marker written, db restarted by one changed setting (generation 1 to 2), the marker read back the same
-PASS shadow (a media request application) (d) restore: backup now of db (set: db config), the marker changed, volume restore to backup 986d3a9d, the first marker read back
-PASS shadow (a media request application) (e) memory at rest after 60 s: db 60 MiB of 256 MiB declared; the application 179 MiB of 512 MiB declared
+PASS shadow (a server with no data) (a) starts: apply --wait exit 0 and every workload ready
+PASS shadow (a server with no data) (b) answers: yes (200 with the text "healthy":true, straight to the instance)
+PASS shadow (a server with no data) (e) memory at rest after 60 s: 24 MiB of 128 MiB declared
+PASS shadow (a web application with Postgres) (a) starts: apply --wait exit 0 and every workload ready (db and the application)
+PASS shadow (a web application with Postgres) (b) answers: yes (200 with the text "version", straight to the instance)
+PASS shadow (a web application with Postgres) (c) restart: the marker written, db restarted by one changed setting (generation 1 to 2), the marker read back the same
+PASS shadow (a web application with Postgres) (d) restore: backup now of db (set: db config), the marker changed, volume restore to backup 986d3a9d, the first marker read back
+PASS shadow (a web application with Postgres) (e) memory at rest after 60 s: db 60 MiB of 256 MiB declared; the application 179 MiB of 512 MiB declared
 PASS shadow (an object store) (a) starts: apply --wait exit 0 and every workload ready
 PASS shadow (an object store) (b) answers: yes (200, straight to the instance)
 PASS shadow (an object store) (c) restart: the marker written, the store restarted by one changed setting (generation 1 to 2), the marker read back the same
@@ -36,12 +36,12 @@ PASS shadow (an object store) (d) restore: backup now of data (set: data), the m
 PASS shadow (an object store) (e) memory at rest after 60 s: 34 MiB of 256 MiB declared
 ```
 
-The lines are as printed with the folder names replaced by kinds. Seconds per step: the notification server a 17, b 0; the application a 51, b 5, c 21, d 50; the object store a 19, b 1, c 19, d 13. Each row's verdict: "runs with a named change". No diagnosis opened in any of the three.
+The lines are as printed with the folder names replaced by kinds. Seconds per step: the first a 17, b 0; the application a 51, b 5, c 21, d 50; the object store a 19, b 1, c 19, d 13. Each row's verdict: "runs with a named change". No diagnosis opened in any of the three.
 
 The pilots, by kind, and what each needed against its image's defaults:
 
-- A notification server, no data. A user by number (the image declares root, which the node refuses) and its `serve` subcommand as the command. Declared by tag: the home pins a Docker manifest list's digest, refused on this release; its linux/amd64 manifest's digest was refused too (below).
-- A media request application with the plain `postgres` 18 image, a generated password and two volumes, joined by a declared call, so a backup set. Both by the digest of their OCI index, as the home pins them. The application's config folder a volume (x6: read-only), its database password read from the secret's file into the variable it reads by a shell before the image's own command, and each image's own user by number. The SQL marker is in the database's volume; the restore brought both volumes back as one set.
+- A server with no data. A user by number (the image declares root, which the node refuses) and its `serve` subcommand as the command. Declared by tag: a Docker manifest list's digest is refused on this release; its linux/amd64 manifest's digest was refused too (below).
+- A web application with the plain `postgres` 18 image, a generated password and two volumes, joined by a declared call, so a backup set. Both by the digest of their OCI index. The application's config folder a volume (x6: read-only), its database password read from the secret's file into the variable it reads by a shell before the image's own command, and each image's own user by number. The SQL marker is in the database's volume; the restore brought both volumes back as one set.
 - An object store with its objects as files in a volume. By its OCI index's digest. Its data folder a volume and its log folder moved to `/tmp` by its own setting (x6: it exits when it cannot write `/logs`), and its own user by number. The marker is a file in its volume.
 
 ## The break
@@ -81,4 +81,4 @@ The restore taken out: line `nx volume restore $MEMBERS ...` in step (d) replace
 
 ## The feature-table sentence
 
-A public service is run from its real image on a test node in a tenant of its own and gets one row, by `scripts/shadow.sh`: it starts, answers, keeps a marker through a restart and through a backup and a restore, and its memory at rest is read; three of the home's services passed every step once.
+A public service is run from its real image on a test node in a tenant of its own and gets one row, by `scripts/shadow.sh`: it starts, answers, keeps a marker through a restart and through a backup and a restore, and its memory at rest is read; three passed every step once.

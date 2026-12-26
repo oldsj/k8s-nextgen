@@ -337,7 +337,7 @@ The fake node and the agent are both built from `internal/nodeproto`. All the ch
   - On a Linux machine with runsc present, run as root, it runs in place.
 - **With no VM.** If `orb` is missing, `STAGE4_VM` is unset, or the machine is missing or stopped, the script prints `SKIP stage 4: <reason>` and exits 0. It never prints PASS. With `STAGE4_REQUIRE=1`, it exits 1 instead.
 - **Fallbacks,** untested:
-  - A new Hyper-V VM named `nextgen-...`, for amd64, under the OVERNIGHT rules.
+  - A new VM named `nextgen-...`, for amd64, under the OVERNIGHT rules.
   - The dev pod is not a fallback: it cannot make network namespaces or write cgroups. `stage2.sh` keeps running there.
 
 ## The demonstration: `scripts/stage4.sh`

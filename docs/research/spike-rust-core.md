@@ -2,7 +2,7 @@
 
 Date: 2026-12-12. The prototype is written in Go, and it will be rewritten; Rust is a candidate. Its lessons ask several times for a rule to be enforced "by type": that a new type construct cannot be missed by a walker, that a controller's function cannot write the store or read the clock (ADR 0030), and that only the authorisation code can say a caller may read a tenant. This spike asks whether those hold in Rust in practice, and how much of the control plane's contract a Rust slice meets in one sitting. It builds a small control plane in Rust that serves the conformance cases' API (`experiments/conformance`), with state in memory, and three compile-time demonstrations beside the Go equivalents.
 
-Everything ran on **the laptop (Apple M2, 8 cores, 24 GB, macOS)**, shared with another long build run. Build times and memory are single runs under that load. Code: `experiments/rust-core/`.
+Everything ran on **the laptop (arm64, 8 cores, 24 GB, macOS)**, shared with another long build run. Build times and memory are single runs under that load. Code: `experiments/rust-core/`.
 
 The slice was written in one sitting by an AI coding agent that knows both languages, with the Go server at hand to probe the reply shapes. "Easy" and "hard" below describe the language and libraries, not how long a person new to Rust would take.
 

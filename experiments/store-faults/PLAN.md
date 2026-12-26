@@ -1,7 +1,7 @@
-# Store faults: replaying a home control plane's incidents against the store
+# Store faults: replaying a small control plane's incidents against the store
 
 - **Status:** a plan for an implementer. Nothing here has run except the feasibility probe below.
-- **Question:** Is the store (SQLite under an `etcd-io/raft` log, [ADR 0009](../../docs/adr/0009-sqlite-under-raft-in-process.md)) go, no-go, or "go with a stated minimum disk", on a disk like the owner's home control plane: one VM on a NAS, on a mirrored pair of consumer SATA SSDs shared with other volumes?
+- **Question:** Is the store (SQLite under an `etcd-io/raft` log, [ADR 0009](../../docs/adr/0009-sqlite-under-raft-in-process.md)) go, no-go, or "go with a stated minimum disk", on a disk like a small cluster's: a virtual disk on consumer SSDs shared with other volumes?
 - **Method:** each incident from that control plane becomes a scripted scenario on an emulated disk. Every pass rule below is written before any run, and is not changed after.
 - **Written output:** `docs/research/store-incident-replay.md` (outline at the end). Code and results stay in this folder.
 - **Inferred, not verified,** is marked *(inference)*.
@@ -17,14 +17,14 @@
 
   | Seed | Nodes | Instances | Objects | Stands for |
   |---|---|---|---|---|
-  | `homelab` | 100 | 3,000 | 20,000 | the owner's cluster by object count |
-  | `1k` | 1,000 | 30,000 | 200,000 | the 1,000-node size, and the owner's database by size (about 180 MB here, 212 to 408 MB there) |
+  | `homelab` | 100 | 3,000 | 20,000 | a small cluster by object count |
+  | `1k` | 1,000 | 30,000 | 200,000 | the 1,000-node size, and a small cluster's database by size (about 180 MB here, 212 to 408 MB there) |
 
   The seeds carry no history rows, as in the sizing study. A database grown by months of history is not tested.
 
 **Three members are not in the verdict.** No second member exists in first-build (there is no transport), and this track writes no replication code. What is lost without them:
 
-- Whether members on separate disks hide one member's disk stall. With an election timeout of about 1 s *(inference)*, a 20 s stall on the leader's disk would cost one election, not 20 s of writes. On the owner's NAS, three VMs would most likely share one disk, so that would not help there *(inference)*.
+- Whether members on separate disks hide one member's disk stall. With an election timeout of about 1 s *(inference)*, a 20 s stall on the leader's disk would cost one election, not 20 s of writes. Three VMs on one machine would most likely share one disk, so that would not help there *(inference)*.
 - Leadership churn under CPU steal: missed heartbeats and elections while the leader is descheduled.
 - A flush that lies on one of three members. Raft assumes a voter keeps what it acknowledged. A voter that forgets its log or its vote can, together with one more failure, lose committed entries *(theory, not tested)*.
 
@@ -40,12 +40,12 @@ From `experiments/BUILD-RULES.md`:
 
 Assumed by this plan:
 
-- The etcd WAL fsync histogram from the owner's control plane stands for the disk's per-flush latency, for any small sync.
+- The etcd WAL fsync histogram from a small cluster's control plane stands for the disk's per-flush latency, for any small sync.
 - That disk honours flushes, for scenarios 1 to 4 and 6. Nobody has tested it (below). Scenario 5 covers the case where it does not.
 
 ## The disk being emulated
 
-From the owner's control plane, etcd's WAL fsync histogram over 16 days to 2026-12-08. Quantiles are interpolated inside power-of-two buckets.
+From a small cluster's control plane, etcd's WAL fsync histogram over 16 days to 2026-12-08. Quantiles are interpolated inside power-of-two buckets.
 
 | Window | p50 | p90 | p99 | p99.9 |
 |---|---|---|---|---|
@@ -55,9 +55,9 @@ From the owner's control plane, etcd's WAL fsync histogram over 16 days to 2026-
 
 - **Body:** 30% of syncs at or under 1 ms, 67% under 2 ms, 96.2% under 8 ms.
 - **Tail:** over the whole period, 16,238 syncs over 64 ms, 3,216 over 128 ms, 97 over 512 ms and 9 over 1 s. About 21 million syncs in all *(inference from the rate: about 1 million a day, 3.1 million a day after the runaway writer began)*. That gives P(>64 ms) ≈ 7.6e-4, P(>128 ms) ≈ 1.5e-4, P(>512 ms) ≈ 4.6e-6 and P(>1 s) ≈ 4.2e-7. The last 24 h had 7 syncs over 512 ms.
-- **For comparison:** etcd's backend commit had p50 3.0, p90 7.7, p99 28.7 and p99.9 99.9 ms. An older control-plane VM on the same NAS had p50 9.0, p99 31.5 and p99.9 104.8 ms.
+- **For comparison:** etcd's backend commit had p50 3.0, p90 7.7, p99 28.7 and p99.9 99.9 ms. Another VM on the same disk had p50 9.0, p99 31.5 and p99.9 104.8 ms.
 - **Bandwidth is not measured.** The only clue is that one neighbour sustained 201 MiB/s of writes at queue depth 32 during an incident. The disk takes at least that much in large writes; small synced writes are slower *(inference)*.
-- **Nobody knows whether the flush reaches the SSDs.** The iSCSI volumes on the same NAS returned from a flush while about 35 s of writes still sat in the NAS's RAM. The control plane's own disk was never tested. Its 1.5 ms median fits a flush that stops at a cache *(inference)*.
+- **Nobody knows whether the flush reaches the SSDs.** Network storage can return from a flush while tens of seconds of writes still sit in memory. The disk measured was not tested for it. Its 1.5 ms median fits a flush that stops at a cache *(inference)*.
 
 ## The emulator
 
@@ -78,13 +78,13 @@ From the owner's control plane, etcd's WAL fsync histogram over 16 days to 2026-
 | LazyFS (FUSE, C++) | Rejected as the main tool | No sync delay at all, and no dropping of data already synced; it drops only unsynced data (its README). Needs C++17, CMake, libfuse3 and libpcache built in the pod. Its README says the mount may be left in an undefined state after a crash. |
 | An in-process shim | Fallback only | `modernc.org/sqlite` has no VFS hook for writes, so it reaches only the Raft log, and only by patching first-build's `raftlog` in the exported copy. It cannot touch SQLite's checkpoint syncs, which are the store's known tail. |
 | **A Go FUSE passthrough, `faultfs`** | **Chosen** | Real device mechanics: queue depth, the drive's own write cache, the I/O scheduler, garbage collection, the effect of read load. FUSE adds about 0.2 ms per synced write (probe), and a round trip to the daemon for every write, which a real VM writing to its page cache does not pay. |
-| A new Hyper-V VM, `nextgen-faults`, with a full kernel | Named fallback if FUSE fails on the node | With dm targets: a constant delay per operation (no distribution), a stall by suspend, and with `dm-log-writes` an exact replay to any point (good for scenario 5). Costs a VM build on the Hyper-V host, and its own virtual disk adds noise. |
+| A new VM, `nextgen-faults`, with a full kernel | Named fallback if FUSE fails on the node | With dm targets: a constant delay per operation (no distribution), a stall by suspend, and with `dm-log-writes` an exact replay to any point (good for scenario 5). Costs a VM build on the VM's host, and its own virtual disk adds noise. |
 
 ### The feasibility probe on the cluster node
 
 Run 2026-12-08, about 13:20 US Eastern. One short-lived privileged pod in the spike namespace (`golang:1.26-bookworm`, 2 CPUs, a 512 MiB memory-backed `emptyDir`), pinned to the one node, deleted afterwards. Not under the benchmark lock, so its timings are rough.
 
-- **Kernel:** Linux 6.18.58 (Talos), x86_64, 24 vCPUs. `/proc/config.gz` is readable. Built in: `dm_mod`, `dm_snapshot`, `loop`, `fuse`. `/proc/misc` lists `device-mapper`, `loop-control` and `fuse`, and `/dev/fuse` is in the container.
+- **Kernel:** Linux 6.18.58, x86_64, 24 vCPUs. `/proc/config.gz` is readable. Built in: `dm_mod`, `dm_snapshot`, `loop`, `fuse`. `/proc/misc` lists `device-mapper`, `loop-control` and `fuse`, and `/dev/fuse` is in the container.
 - **Not in the kernel config at all:** `CONFIG_DM_DELAY`, `DM_DUST`, `DM_FLAKEY`, `DM_LOG_WRITES`, `BLK_DEV_RAM` (brd), `ZRAM`, `BLK_DEV_NULL_BLK`, `FAULT_INJECTION`. `dmsetup targets` lists zero, mirror, snapshot-merge, snapshot-origin, snapshot, crypt, striped, linear and error. No dm device was created.
 - **A loop device over a tmpfs file worked:** 500 direct synced 4 KiB writes took about 157 µs each. It needed a new device node, and the loop device registry is node-wide, so it was detached at once; the first detach returned "Device or resource busy" and the retry succeeded. The node's loop devices are back as they were.
 - **FUSE works.** A passthrough (`bindfs`) over tmpfs ran SQLite in WAL mode: the `-shm` memory map worked, a reader and a writer in separate processes worked, and `PRAGMA integrity_check` returned ok. Synced 4 KiB writes (write plus fsync) took about 4.7 µs each on tmpfs and about 209 µs each through FUSE.
@@ -141,7 +141,7 @@ A failed gate is a blocker. Write it down and move to the fallbacks.
 - **The generator, `sfgen`,** sends decisions open loop: Poisson arrivals at a set rate, so bursts happen as they would. Latency runs from each decision's intended send time to its reply. Default mix: update a random existing instance. Scenario 4 adds a writer that creates objects with time-ordered (v7) identities and retires each one 5 s later.
 - **It logs every request:** request ID (actor and sequence), intended, sent and reply times in ms, index, term, and outcome (applied, failed, or unknown).
 - **Client timeout:** 60 s. On a timeout or a broken connection it retries with **the same request ID**, every 2 s, until it gets a reply or the scenario ends. `Propose` has no timeout of its own and kvmember's client gives up after 20 s, so a 20 s stall would otherwise turn into false failures.
-- **Pinning.** The member runs with `GOMAXPROCS=4` (the owner's VM has 4 vCPUs), pinned with `taskset` to 4 of the pod's CPUs. `faultfs` and the generator are pinned to others. Each timed run records the pod's `cpu.stat` throttling counters, read-only, before and after.
+- **Pinning.** The member runs with `GOMAXPROCS=4` (a small control plane has 4 vCPUs), pinned with `taskset` to 4 of the pod's CPUs. `faultfs` and the generator are pinned to others. Each timed run records the pod's `cpu.stat` throttling counters, read-only, before and after.
 
 ## The checker, `sfcheck`
 
@@ -213,7 +213,7 @@ Numbered as in the brief. A rule marked **recorded** is measured and reported bu
 
 ### 3. An outage and return
 
-**The incident:** the NAS was powered off for about 30 minutes. Separately, a reboot took 12.5 minutes and was followed by about 10 minutes unhealthy. ADR 0009 says the snapshot and truncation order "is tested by cutting power during a checkpoint and during compaction". Stage 1a tested process kills only, so every run here is new evidence.
+**The incident:** the control plane's machine was off for about 30 minutes. Separately, a reboot took 12.5 minutes and was followed by about 10 minutes unhealthy. ADR 0009 says the snapshot and truncation order "is tested by cutting power during a checkpoint and during compaction". Stage 1a tested process kills only, so every run here is new evidence.
 
 **Runs** (load at 12 a second plus, in random cuts, a 5 s burst at 300 a second just before the cut, so checkpoints are in flight):
 
@@ -252,7 +252,7 @@ Numbered as in the brief. A rule marked **recorded** is measured and reported bu
 
 ### 5. A flush acknowledged but lost
 
-**The incident:** on the NAS's iSCSI volumes, a flush returned while about 35 s of writes sat in the NAS's RAM. A power cut then loses writes the store was told were durable. The control plane's own disk was not tested.
+**The incident:** on network storage, a flush returned while about 35 s of writes sat in memory. A power cut then loses writes the store was told were durable.
 
 **Runs:**
 
@@ -295,7 +295,7 @@ A single failure in any run is investigated before the next scenario. It is clas
 ## What no single member can pass
 
 - **Losing nothing when its disk lies** (scenario 5). It needs a memory outside the disk: peers, or nodes that report the newest revision or session they hold.
-- **Accepting writes while its only disk is stalled.** A one-member store's write blackout equals the stall (scenario 1). Three members on separate disks could hide it; three on one NAS could not *(inference)*.
+- **Accepting writes while its only disk is stalled.** A one-member store's write blackout equals the stall (scenario 1). Three members on separate disks could hide it; three on one disk could not *(inference)*.
 - **Serving during an outage of its machine** (scenario 3). This is an availability question for three members, not a durability one.
 - **Surviving the loss of its disk.** Not tested here. It is the backup and restore question.
 
@@ -304,14 +304,14 @@ A single failure in any run is investigated before the next scenario. It is clas
 Each failure is first classed as a **design failure** or a **code defect with a known fix**. A code defect does not change the verdict, but it must be fixed and its scenario rerun before a "go" is final.
 
 - **Go** when every C rule holds in every run; the scored rules of scenarios 1 to 5 hold; and 6.1 passes on both seeds at the measured distribution with `B` = 100 MiB/s.
-- **Go with a stated minimum disk** when every C rule and the scored rules of 1 to 5 hold, but 6.1 passes only on a faster disk than the one measured. The minimum is stated as a sync-latency table (the multiple of the baseline) and a bandwidth `B`, from 6b, with the owner's NAS placed on the same scale.
+- **Go with a stated minimum disk** when every C rule and the scored rules of 1 to 5 hold, but 6.1 passes only on a faster disk than the one measured. The minimum is stated as a sync-latency table (the multiple of the baseline) and a bandwidth `B`, from 6b, with that disk placed on the same scale.
 - **No-go** when any of these is a design failure:
   - an acknowledged decision is lost after an honest cut (3);
   - anything is applied twice;
   - the database and the log disagree;
   - after a flush that lied, the member serves a state that is not an earlier whole state (5.2);
   - 6.1 is over 200 ms at `homelab` size on the measured distribution, even with the checkpoint port at `B` = 200 MiB/s.
-- **Folding in the sizing study.** The sizing study ([store-sizing.md](../../docs/research/store-sizing.md)) says how large a cluster and how small a machine the store fits on the laptop's NVMe drive. This track says what a slow shared disk does to that. The final sentence takes the stricter of the two. For example: "go up to the sizing study's limit on a drive at least as fast as X; on a disk like the owner's NAS, go up to `homelab` (or `1k`) size".
+- **Folding in the sizing study.** The sizing study ([store-sizing.md](../../docs/research/store-sizing.md)) says how large a cluster and how small a machine the store fits on the laptop's NVMe drive. This track says what a slow shared disk does to that. The final sentence takes the stricter of the two. For example: "go up to the sizing study's limit on a drive at least as fast as X; on a disk like the owner's disk, go up to `homelab` (or `1k`) size".
 
 ## Scaling time
 
@@ -407,7 +407,7 @@ Write each run's result into `results/` as it finishes, and the note as the scen
 ## Outline of `docs/research/store-incident-replay.md`
 
 1. **The question and the answer:** the verdict in one paragraph, with the minimum disk if there is one.
-2. **The disk being emulated:** the measured distribution and incidents as above, described only as "the owner's home control plane: one VM on a NAS, on a mirrored pair of consumer SATA SSDs shared with other volumes". No machine names, addresses or dates beyond the measurement window.
+2. **The disk being emulated:** the measured distribution and incidents as above, described only as "a virtual disk on consumer SSDs shared with other volumes". No machine names, addresses or dates beyond the measurement window.
 3. **The setup:** the cluster node, the pods, the member's commit, the test applier, the seeds, the generator, `faultfs`, and what each fault does.
 4. **The emulator's calibration:** target against achieved quantiles, the FUSE floor, and what it cannot emulate.
 5. **One section per scenario:** the incident, the replay, the pass rules as written here, a results table, pass or fail per rule, and each failure classed as design or code.
@@ -420,13 +420,13 @@ Write each run's result into `results/` as it finishes, and the note as the scen
    - ADR 0027: what admission does while the disk stalls (deadlines, retries with the same request ID across a power cut).
    - ADR 0028: keeping each node's session order in the log means a disk stall blocks every session from opening.
    - ADR 0017: diagnoses for a slow sync, starvation and a runaway writer, and the facts each needs.
-10. **What could not be verified:** real device mechanics, whether the NAS honours its flushes, its bandwidth, the shape of the tail in neighbour incidents, steal on separate vCPUs.
+10. **What could not be verified:** real device mechanics, whether such a disk honours its flushes, its bandwidth, the shape of the tail in neighbour incidents, steal on separate vCPUs.
 11. **Sources:** first-build's commit, go-fuse, the LazyFS README, the kernel's dm-delay documentation, the sizing study and the store spike. Regenerate `docs/research/sources.md` with `python3 -I experiments/tools/gen_sources.py` after adding links.
 
 ## Questions for the supervisor
 
 1. **Free the spike's pods?** Scale the `store` StatefulSet to zero, keeping its volume claims. That frees 9 CPUs and 18 GiB, and is needed for 2c. Without it everything else fits, at 25 of 26 CPUs.
-2. **The NAS's write bandwidth `B` is unmeasured.** Can the owner give the control-plane VM's disk write throughput, for example its written bytes per second during the format or the hourly backup? Without it the verdict states its minimum in `B` from the sweep and places the NAS at the 100 MiB/s guess.
+2. **The disk's write bandwidth `B` is unmeasured.** Is there a figure for its write throughput? Without it the verdict states its minimum in `B` from the sweep and places the disk at the 100 MiB/s guess.
 3. **The three-member step (O1):** keep it as the last optional step, or drop it?
 4. **The commit with the checkpoint port:** this track needs its hash when stage 1 commits it, to move `FIRSTBUILD_REV`.
 5. **Privileged pods:** if `CAP_SYS_ADMIN` with `/dev/fuse` is refused, is `privileged: true` acceptable again, as for the probe?

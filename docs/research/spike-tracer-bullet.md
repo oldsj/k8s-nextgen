@@ -9,7 +9,7 @@ Spike run on the night of 2026-12-07 to 2026-12-08. A throwaway prototype that r
 
 ## The setup
 
-- **The laptop:** Apple M2, 8 cores, 24 GB, macOS 27.2, Go 1.26.5. The control plane (`tb server`), the CLI and the fake node run here.
+- **The laptop:** arm64, 8 cores, 24 GB, macOS 27.2, Go 1.26.5. The control plane (`tb server`), the CLI and the fake node run here.
 - **The node:** an OrbStack 2.2.5 Linux machine on the laptop (Ubuntu 24.04 arm64, kernel shared with OrbStack), with gVisor release-20261130.0 (`runsc`, systrap platform, `--network=none`), `skopeo` and `umoci`. The agent runs there as root. Details in `experiments/tracer-bullet/vm/FINDINGS.md`.
 - **Libraries:** `go.etcd.io/raft/v3` v3.7.0 (now on `google.golang.org/protobuf`; entries and hard state are pointer structs with getters), `modernc.org/sqlite` v1.64.0 (pure Go, so the agent cross-compiles with `CGO_ENABLED=0`).
 - **One binary**, `tb`, with modes `server`, `fakenode`, `agent`, `plan`, `apply`, `delete`, `view`, `explain`.

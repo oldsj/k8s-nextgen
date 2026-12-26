@@ -244,7 +244,7 @@ Each decision is recommended by the planner and taken for the build unless the o
 - **Why:** (b) is the mechanism stage 3 left out: a release migration that rewrites objects and writes references in one entry, with crash and replay checks. It is larger than this piece. The home trial's decision 15 already accepts a rebuild after an incompatible release.
 - **Cost of (a)**, as `plans/home-trial.md` decision 15 states it:
   - the store's history is lost;
-  - the household app is down for the length of the restore drill;
+  - the app is down for the length of the restore drill;
   - a pinned volume's data survives only through its dump, because the new store gives the volume a new identity and the node keeps data under the old one;
   - secret values are entered again unless the provider's files are kept.
 - **Cost of (b):** the release migration mechanism, its crash points and its verification. That is worth building once, before v0.1.0, not for one set of fields.

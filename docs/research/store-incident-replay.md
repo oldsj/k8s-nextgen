@@ -1,12 +1,12 @@
-# Store incident replay: a home control plane's incidents against the store, on an emulated disk
+# Store incident replay: a small control plane's incidents against the store, on an emulated disk
 
 Status: done at reduced scope. The plan, its pass rules and its commands are in [`experiments/store-faults/PLAN.md`](../../experiments/store-faults/PLAN.md); how to rerun one scenario is in [`experiments/store-faults/README.md`](../../experiments/store-faults/README.md). The plan asked for a full matrix of seeds, repeats and settings. The owner stopped testing and asked for a verdict from the data in hand. This note reports what had finished; the rest is written as "not run". Single runs are marked as single runs.
 
 ## 1. The question and the answer
 
-**The question.** Is the store (SQLite under an `etcd-io/raft` log, [ADR 0009](../adr/0009-sqlite-under-raft-in-process.md)) go, no-go, or "go with a stated minimum disk" on a disk like the owner's home control plane: one VM on a NAS, on a mirrored pair of consumer SATA SSDs shared with other volumes?
+**The question.** Is the store (SQLite under an `etcd-io/raft` log, [ADR 0009](../adr/0009-sqlite-under-raft-in-process.md)) go, no-go, or "go with a stated minimum disk" on a disk like a small cluster's: a virtual disk on consumer SSDs shared with other volumes?
 
-**The answer by the plan's rule.** Not a no-go, and not yet a go. None of the plan's no-go conditions occurred: no acknowledged decision was lost after an honest cut, nothing applied twice, the database and the log always agreed, and the steady p99 was 34 ms on `homelab` at `B` = 100 MiB/s (6.1 passes, so no minimum disk is needed at that bandwidth). But scenarios 2 (CPU steal) and 4 (a runaway writer) were not run, and scenario 3's cuts were not run with the `rebuild` setting the member now uses, so the plan's "go" cannot be given. Three recovery-time rules fail as written (1.4, 1.6b, 3.3), because each one measures the disk's own tail rather than the store; with the replacement reading kept beside them, they pass. On a NAS that loses acknowledged flushes, one member keeps a whole earlier state but loses every decision in the lost window.
+**The answer by the plan's rule.** Not a no-go, and not yet a go. None of the plan's no-go conditions occurred: no acknowledged decision was lost after an honest cut, nothing applied twice, the database and the log always agreed, and the steady p99 was 34 ms on `homelab` at `B` = 100 MiB/s (6.1 passes, so no minimum disk is needed at that bandwidth). But scenarios 2 (CPU steal) and 4 (a runaway writer) were not run, and scenario 3's cuts were not run with the `rebuild` setting the member now uses, so the plan's "go" cannot be given. Three recovery-time rules fail as written (1.4, 1.6b, 3.3), because each one measures the disk's own tail rather than the store; with the replacement reading kept beside them, they pass. On a disk that loses acknowledged flushes, one member keeps a whole earlier state but loses every decision in the lost window.
 
 **The verdict on the data in hand.** Go: the first build keeps this store. The plan's rule asks for scenarios that were not run, and testing stopped there on the owner's instruction, to decide on the results in hand. Nothing measured argues for a different store. Every failure found was a defect in how the member starts, now fixed, or a rule that measured the disk's own tail. The go covers one member, databases up to the `1k` seed, about 12 decisions a second, and a disk that honours flushes and writes about 100 MiB/s. It says nothing about CPU steal or a runaway writer on this disk, which were not run; [store-sizing.md](store-sizing.md) covers write rate on a faster disk. Sections 6 and 7 list what the plan's rule still wants.
 
@@ -14,8 +14,8 @@ Status: done at reduced scope. The plan, its pass rules and its commands are in 
 
 The disk is emulated by `faultfs`, a Go FUSE passthrough (`github.com/hanwen/go-fuse/v2` v2.12.1) over a memory-backed directory, on the cluster node. Each sync waits for its file's bytes to drain through one byte queue at `B` MiB/s, then sleeps for a delay drawn from the control plane's own etcd WAL fsync histogram over 16 days (p50 1.5 ms, p90 5.1, p99 18.1, p99.9 60.8 ms). A `cut` puts every file back to its last synced state (honest), tears the last unsynced pages (torn), or, for scenario 5, throws away writes the disk already acknowledged as synced, in order or out of order.
 
-- **Assumed, not measured:** the NAS's write bandwidth. `B` is the plan's guess of 100 MiB/s throughout.
-- **Untested:** whether the NAS's flushes reach the SSDs. iSCSI volumes on the same NAS returned from a flush with about 35 s of writes in the NAS's RAM. Scenario 5 shows what follows if the control plane's disk does the same.
+- **Assumed, not measured:** the disk's write bandwidth. `B` is the plan's guess of 100 MiB/s throughout.
+- **Untested:** whether such a disk's flushes reach its media. Network storage can return from a flush with tens of seconds of writes still in memory. Scenario 5 shows what follows if a control plane's disk does the same.
 - **Not emulated:** queue depth, the drives' own caches, the I/O scheduler, read load, and `EIO` (a sync in `faultfs` never fails). Steal is `SIGSTOP` of all the member's threads at once, harsher than a hypervisor descheduling one vCPU.
 - **Calibration** passed all five gates (`experiments/store-faults/results/calibration/`): first-build's stage 1a script on the mount; two SQLite writers in WAL mode; the drawn delays within 10% at p50 to p99 and 2% at p99.9 in every phase; 1 MiB writes within 3% of `B` at 25 and 200 MiB/s; a 20 s stall measured 19.98 s, and cuts kept exactly the synced bytes. Two gates failed first and the emulator was fixed: Go's sleep overshot short delays (now it spins the last 1.5 ms), and FUSE costs 1.6 ms per MiB written, which is now credited against the byte queue.
 
@@ -67,11 +67,11 @@ The C rules (nothing lost after an honest cut, nothing applied twice, the databa
 By the plan's rule:
 
 - **Go** needs every C rule, the scored rules of scenarios 1 to 5, and 6.1. It is not reached: scenarios 2 and 4 have no result, and 3 has none with `rebuild`.
-- **Go with a stated minimum disk** does not apply: 6.1 passes at the measured distribution with `B` = 100 MiB/s, so no faster disk is needed. The sweep that would give the minimum `B` (6b) was not run, so how much slower than 100 MiB/s the NAS can be is unknown.
+- **Go with a stated minimum disk** does not apply: 6.1 passes at the measured distribution with `B` = 100 MiB/s, so no faster disk is needed. The sweep that would give the minimum `B` (6b) was not run, so how much slower than 100 MiB/s the disk can be is unknown.
 - **No-go** is not reached: no condition in its list occurred. The one 5.2 failure was a code defect with a known fix, fixed and passed at `f285bcb` and `4e7f572`.
 - **The failing recovery rules** (1.4, 1.6b, 3.3) are classed as a rule that cannot be measured as written at 12 decisions a second, not a design failure. The original and the replacement are both in `results/evaluation.md`.
 
-**Conditions it rests on.** The NAS writes at least about 100 MiB/s (assumed, not measured). Its flushes are honoured; if they are not, the single member loses the decisions in the lost window, as in section 5. The test applier stands in for the real one. Sizes up to `1k` only; the sizing study's limits apply on top.
+**Conditions it rests on.** The disk writes at least about 100 MiB/s (assumed, not measured). Its flushes are honoured; if they are not, the single member loses the decisions in the lost window, as in section 5. The test applier stands in for the real one. Sizes up to `1k` only; the sizing study's limits apply on top.
 
 **What would make it a go:** scenario 2 (the 5-minute form is in the scripts as `2a5`), scenario 4 (`4a5`), and one cut per crash point plus one 3b run with `rebuild`, each with the plan's rules. The commands are in the README.
 

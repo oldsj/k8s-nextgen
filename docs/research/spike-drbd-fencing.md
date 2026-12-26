@@ -10,7 +10,7 @@ Written on 2026-12-08 during the overnight spikes. This note tests the fencing r
 
 ## 2. Setup
 
-**Machines.** Three Lima VMs on the laptop (Apple M2): Lima 2.1.4 with Apple's Virtualization framework (`vz`), arm64, 2 vCPU and 2 GiB each, Ubuntu 24.04, kernel 6.8.0-124-generic. They share Lima's `user-v2` network, a user-mode virtual switch. VM-to-VM traffic works on it (ping and DRBD's TCP between every pair), so the plan's fallbacks were not needed. All three guests sync time by NTP; timestamps compared across VMs below are good to a few milliseconds, not microseconds.
+**Machines.** Three Lima VMs on the laptop (arm64): Lima 2.1.4 with Apple's Virtualization framework (`vz`), arm64, 2 vCPU and 2 GiB each, Ubuntu 24.04, kernel 6.8.0-124-generic. They share Lima's `user-v2` network, a user-mode virtual switch. VM-to-VM traffic works on it (ping and DRBD's TCP between every pair), so the plan's fallbacks were not needed. All three guests sync time by NTP; timestamps compared across VMs below are good to a few milliseconds, not microseconds.
 
 **DRBD.** `drbd-dkms` 9.3.4 and `drbd-utils` 9.36.1 from LINBIT's Ubuntu PPA, built by DKMS in about 90 to 120 s per VM. Each diskful VM has an LVM thin pool with 64 KiB chunks on a 1 GiB loop file, and two 256 MiB thin volumes, `vw` (for resource `rw`) and `vn` (for `rn`). drbd-utils ships `usage-count yes`, so the first `drbdadm` call on each VM reported to LINBIT's usage survey before it was switched off; a managed image should set `usage-count no`.
 

@@ -108,7 +108,7 @@ Each heal is case (e): pass = verify reports 0 lost, no two writers, `out-of-syn
 
 1. VMs cannot reach each other on `user-v2`: recreate 2 and 3 (and 1) with `--network=vzNAT` instead (VZ's NAT; VM-to-VM untested). 10 minutes.
 2. DKMS fails on 2 or 3 (unlikely, same image as VM 1): `limactl stop nextgen-drbd-1; limactl clone nextgen-drbd-1 nextgen-drbd-N`, then check `uname -n` matches the config.
-3. Lima unusable: amd64 VMs under QEMU in privileged pods on the cluster node, labelled `track=drbd-fencing`, or 3 × 1.5 GB VMs `nextgen-drbd-*` on the Hyper-V host. Three VMs exceed this track's cluster budget (1 CPU, 2 GiB); ask the supervisor before using the cluster. If that fails too, write the blocker (commands, errors, what would unblock) and the desk mapping above, and stop.
+3. Lima unusable: amd64 VMs under QEMU in privileged pods on the cluster node, labelled `track=drbd-fencing`, or 3 × 1.5 GB VMs `nextgen-drbd-*` on the VM's host. Three VMs exceed this track's cluster budget (1 CPU, 2 GiB); ask the supervisor before using the cluster. If that fails too, write the blocker (commands, errors, what would unblock) and the desk mapping above, and stop.
 
 Budget: three VMs use about 7.5 GB of laptop disk plus a 0.6 GB image cache; stay under 10 GB (`du -sh ~/.lima/nextgen-drbd-*`) and 6 GB of RAM. Leave the VMs running at the end and list them in the note.
 

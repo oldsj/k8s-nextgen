@@ -4,7 +4,7 @@ Built on `5eaa2d8`, release 13, closed. One builder, in its own worktree; nothin
 
 ## The defect
 
-A workload whose image is declared by the digest of a Docker manifest list (`application/vnd.docker.distribution.manifest.list.v2+json`) was refused by the node with R0109. Most public images on Docker Hub are published that way. One declared by the digest of an OCI image index has run since release 9. It was met with the ntfy image declared by the digest its registry gives for a tag.
+A workload whose image is declared by the digest of a Docker manifest list (`application/vnd.docker.distribution.manifest.list.v2+json`) was refused by the node with R0109. Most public images on Docker Hub are published that way. One declared by the digest of an OCI image index has run since release 9. It was met with one public image declared by the digest its registry gives for a tag.
 
 ## The cause, reproduced
 

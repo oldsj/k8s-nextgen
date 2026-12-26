@@ -2,7 +2,7 @@
 
 Date: 2026-12-12. The prototype is written in Go and will be rewritten, and Rust is a candidate. The proxy spike (`spike-rust-proxy.md`) asked whether Rust can serve HTTP. This one asks about the store. Can one store member, a Raft log with SQLite under it, be built in Rust on maintained crates? Can it read and write the Go build's log format byte for byte, and survive `kill -9`? And what does it cost and save against the Go member?
 
-Everything ran on **the laptop (Apple M2, 8 cores, 24 GB, macOS)**. Another long build run was using it at the same time, so every timing has neighbours. Every figure is from one run unless it says otherwise. Nothing was measured on Linux. Code: `experiments/rust-store/`.
+Everything ran on **the laptop (arm64, 8 cores, 24 GB, macOS)**. Another long build run was using it at the same time, so every timing has neighbours. Every figure is from one run unless it says otherwise. Nothing was measured on Linux. Code: `experiments/rust-store/`.
 
 An AI coding agent that knows both languages wrote the Rust member in one sitting. "Easy" and "hard" below describe the libraries and the language, not how long a person new to Rust would take.
 
@@ -27,7 +27,7 @@ An AI coding agent that knows both languages wrote the Rust member in one sittin
 
 ## Setup
 
-- The laptop: Apple M2, 8 cores, 24 GB, macOS. Go 1.26.5. Rust 1.96.1. The first build at release 10, commit `96bea02`.
+- The laptop: arm64, 8 cores, 24 GB, macOS. Go 1.26.5. Rust 1.96.1. The first build at release 10, commit `96bea02`.
 - **The Go member** is `experiments/first-build/cmd/kvmember run`: the build's store member (`internal/store/member`, `internal/store/raftlog`) with a key-value applier, served on 127.0.0.1. It runs the etcd raft Ready loop and makes one `File.Sync` per Ready that must sync. On darwin, Go's `File.Sync` is `fcntl(F_FULLFSYNC)` (`internal/poll/fd_fsync_darwin.go`), and the member reports its log sync as `F_FULLFSYNC`. Its SQLite is `modernc.org/sqlite` v1.64.0, SQLite 3.54.1 translated from C to Go, with no cgo. Pragmas: WAL, `synchronous=NORMAL`, `fullfsync=1`, `checkpoint_fullfsync=1`, automatic checkpoints off, and a background goroutine that copies the WAL from 1 MiB and restarts it at 16 MiB. It writes a log snapshot every 10,000 entries.
 - **The Rust member** is `rstore run`. Its log syncs call `fcntl(F_FULLFSYNC)` directly, so both sides make the same call. Its SQLite is C SQLite 3.55.0, bundled by `rusqlite`, with the same pragmas except one: it has no checkpointer of its own, so SQLite checkpoints inline on commit at 16 MiB (4,096 pages). It takes no snapshots.
 - **The client** is `experiments/rust-store/loadgen`, in Go. It drives both members through kvmember's HTTP contract (POST `/propose` with `put KEY VALUE`, the address in `kvmember.addr`). Each of C workers keeps one request in flight with a fresh key and writes each outcome to a file: acknowledged at an index, or unknown because the request failed. The same client and the same 16-byte values were used on both sides.

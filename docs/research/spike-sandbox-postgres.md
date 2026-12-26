@@ -24,10 +24,10 @@ The thresholds used to judge the results are this spike plan's, not the design's
 
 ## The setup
 
-**The cluster node** is a 24-vCPU amd64 VM on a Ryzen 9 5900XT with NVMe, itself running under Hyper-V with nested virtualization, on Talos Linux with kernel 6.18.58. Everything ran in two pods, both limited to 2 CPUs:
+**The cluster node** is a 24-vCPU amd64 VM on a desktop-class processor with NVMe, itself a guest with nested virtualization, on Linux with kernel 6.18.58. Everything ran in two pods, both limited to 2 CPUs:
 
 - `sbpg-node`: a privileged runc pod from `postgres:17-bookworm` (Postgres 17.12), 2 CPU and 5 GiB, with a 12 GiB emptyDir at `/work` (XFS on the node's NVMe-backed virtual disk). gVisor runs inside it. Spec: `node-pod.yaml`.
-- `sbpg-kata`: the same image under the `kata` RuntimeClass, 2 CPU and 4 GiB of limits, privileged, PGDATA on an emptyDir. Spec: `kata-pod.yaml`. Kata runs **Cloud Hypervisor** here (the guest's DMI string is `Cloud Hypervisor cloud-hypervisor`, and it reports `Hypervisor detected: KVM`), so this is Postgres in a microVM under nested virtualization: a KVM guest inside the Hyper-V guest. The guest kernel is 6.18.35; it sees 3 vCPUs and 6 GiB, and its root filesystem and emptyDirs are virtiofs.
+- `sbpg-kata`: the same image under the `kata` RuntimeClass, 2 CPU and 4 GiB of limits, privileged, PGDATA on an emptyDir. Spec: `kata-pod.yaml`. Kata runs **Cloud Hypervisor** here (the guest's DMI string is `Cloud Hypervisor cloud-hypervisor`, and it reports `Hypervisor detected: KVM`), so this is Postgres in a microVM under nested virtualization: a KVM guest inside the the outer hypervisor guest. The guest kernel is 6.18.35; it sees 3 vCPUs and 6 GiB, and its root filesystem and emptyDirs are virtiofs.
 
 **gVisor** `runsc` release-20261130.0 (spec 1.2.1), downloaded as the release tarball. Every call uses the same top-level flags, which checkpoint and restore require: `runsc --root=/work/rs --network=host --platform=systrap` unless a row says otherwise.
 
@@ -218,7 +218,7 @@ No client error in any cell. Holding the SYN (NFQUEUE) costs the same as the pro
 - **dm-thin under gVisor on amd64.** The cluster node has no `thin-pool` target and loading the module would change the node, so the fork ran only in an arm64 VM on a laptop. The fork's logic (checkpoint, block snapshot, restore onto a clone) does not depend on the architecture, but its timings are indicative only.
 - **DRBD under the thin volume**, as ADR 0019 stacks it. Not tested here.
 - **Restore on another node.** Every restore ran on the machine that took the checkpoint. The docs say restore needs the same runsc build, the same top-level flags and a host with at least the source's CPU features; not tested.
-- **The KVM platform on bare metal.** Row (d) ran with `/dev/kvm` nested under Hyper-V; bare-metal numbers will differ.
+- **The KVM platform on bare metal.** Row (d) ran with `/dev/kvm` nested; bare-metal numbers will differ.
 - **An eBPF SYN hold**, which ADR 0023 names. The spike tested an nftables NFQUEUE hold and a userspace proxy instead; the eBPF program was not built.
 - **One machine, one night.** The cluster node is a VM on a shared virtual disk that other tracks used between this spike's timed runs. Read-write TPS on it varied by up to 3x between back-to-back runs of the same row (see Q1), so read-write ratios are rough.
 

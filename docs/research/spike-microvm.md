@@ -1,6 +1,6 @@
 # Spike: microVMs under nested virtualization (Cloud Hypervisor and Firecracker)
 
-Date: 2026-12-08, overnight. This spike tested ADR 0013 (MicroVM is the default where a node provides it, and is what makes live moves possible), ADR 0019 (a Portable volume reaches a microVM as virtio-blk; a live move switches disk and memory together) and four open questions in `docs/design.md`: Hypervisor, MicroVM default on cloud VMs, Live move cutover and Vertical resize. Everything ran inside one privileged pod on the cluster node, which is itself a Hyper-V VM. Every number here is therefore **a microVM under nested virtualization** (on AMD), which is what a cloud VM node gives. Nothing was measured on bare metal.
+Date: 2026-12-08, overnight. This spike tested ADR 0013 (MicroVM is the default where a node provides it, and is what makes live moves possible), ADR 0019 (a Portable volume reaches a microVM as virtio-blk; a live move switches disk and memory together) and four open questions in `docs/design.md`: Hypervisor, MicroVM default on cloud VMs, Live move cutover and Vertical resize. Everything ran inside one privileged pod on the cluster node, which is itself a VM. Every number here is therefore **a microVM under nested virtualization** (on AMD), which is what a cloud VM node gives. Nothing was measured on bare metal.
 
 ## The finding that matters most
 
@@ -26,7 +26,7 @@ Measured on the cluster node under nested virtualization unless a line says "com
 
 ## Setup
 
-**Hardware.** The cluster node: a 24-vCPU amd64 VM on a Ryzen 9 5900XT with NVMe, itself a guest of Hyper-V with nested virtualization (`kvm_amd`, nested paging on). Talos Linux, host kernel 6.18.58. The spike pod saw `/dev/kvm`, `/dev/net/tun` and `/dev/vhost-net` because it is privileged; no hostPath.
+**Hardware.** The cluster node: a 24-vCPU amd64 VM on a desktop-class processor with NVMe, itself a guest with nested virtualization (`kvm_amd`, nested paging on). Host kernel 6.18.58. The spike pod saw `/dev/kvm`, `/dev/net/tun` and `/dev/vhost-net` because it is privileged; no hostPath.
 
 **Versions.** Cloud Hypervisor (CH) v55.0 (static release binary, `ch-remote` v55.0). Firecracker (FC) v1.18.0. One guest kernel for both: Firecracker CI `vmlinux-6.18.62` (has `CONFIG_VIRTIO_MEM=y`, `HOTPLUG_CPU=y`, `ACPI_HOTPLUG_CPU=y`; not `ACPI_HOTPLUG_MEMORY`). Postgres 17.12 (Debian `postgres:17-bookworm`).
 
@@ -113,7 +113,7 @@ This is the same result the sandbox-postgres track found for gVisor. A memory im
 
 ### Q1, FC snapshot with the data disk on a host block device (one loop device)
 
-Script `q1cons.sh loop`, correctness only. With the supervisor's permission, one loop device backed by a 4 GiB copy of the data disk in the pod's own emptyDir. The node's Talos already uses `loop0` to `loop7`, so `losetup --find` allocated **`/dev/loop8`** in the kernel; its device node did not exist in the pod's `/dev` (created after the pod started), so the node was made in the pod's own `/dev` with `mknod` and the file bound with `losetup --show /dev/loop8 <file>`. util-linux `losetup` has no option to set autoclear on a plain setup, so the device was detached explicitly, with a `trap` as backup.
+Script `q1cons.sh loop`, correctness only. With the supervisor's permission, one loop device backed by a 4 GiB copy of the data disk in the pod's own emptyDir. The node already uses `loop0` to `loop7`, so `losetup --find` allocated **`/dev/loop8`** in the kernel; its device node did not exist in the pod's `/dev` (created after the pod started), so the node was made in the pod's own `/dev` with `mknod` and the file bound with `losetup --show /dev/loop8 <file>`. util-linux `losetup` has no option to set autoclear on a plain setup, so the device was detached explicitly, with a `trap` as backup.
 
 The FC drive pointed at `/dev/loop8` (`cache_type: Writeback`). The guest saw it as `vdb` and mounted PGDATA from it. A table of 50 rows, pgbench read-write running, pause, full snapshot (memory file 1.0 GiB, state file 25 KB), kill, restore: first answer after 0.115 s; 50 rows, invariant holds, `pg_amcheck` clean. **So an FC snapshot works with a host block device as the drive**, which is how a DRBD or dm-thin volume would reach it.
 
@@ -318,13 +318,13 @@ The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB 
 
 - **The migration link is a virtual network inside one pod** (veths and a Linux bridge, all in one kernel, sharing the pod's 3 CPUs). Optimistic on bandwidth and latency: unshaped it carried 1.3 to 2.7 GiB/s with sub-millisecond round trips and no loss, more than a 10 GbE link (about 1.1 GiB/s) and far more than a busy one. Pessimistic in one way: source and destination VMMs, Postgres and pgbench all share the same 3 CPUs, so the copy competes with the workload. The `iii` run shapes the destination's link with `tbf` to 1 Gbit/s, to see a slow link; the computed table carries the measured rates to larger guests and real link speeds.
 - **The disk is one shared file on one host, not a replicated volume.** Optimistic: a migration moves no disk data and needs no device handover, promotion or resync; the destination opens the same file. A real Portable volume (DRBD under dm-thin, ADR 0019) adds the demote/promote and epoch step to the pause, and every write in the guest pays the replication round trip. The disk handover timeline above shows where that step fits, not what it costs.
-- **Nested virtualization on AMD** (KVM inside a Hyper-V guest). Pessimistic for everything that exits to the hypervisor (virtio-blk and virtio-net I/O, timers, interrupts, page faults on lazy restore), which is exactly what a cloud VM node gives, so it is representative of "MicroVM on cloud VMs" and pessimistic for bare metal. Intel nested virtualization or another outer hypervisor may differ.
+- **Nested virtualization on AMD** (KVM inside a guest). Pessimistic for everything that exits to the hypervisor (virtio-blk and virtio-net I/O, timers, interrupts, page faults on lazy restore), which is exactly what a cloud VM node gives, so it is representative of "MicroVM on cloud VMs" and pessimistic for bare metal. Intel nested virtualization or another outer hypervisor may differ.
 - **Snapshot images and disks were in the host's page cache** (just written, on local NVMe). Optimistic for restore: a restore from cold storage or across the network reads the full RAM-sized image first (FC `File` and CH `ondemand` fault it in as touched, so their first answer stays fast but the warm-up after is slower).
 - **Small guests** (1 to 3 GiB) because of the pod's 7 GiB. Larger guests appear only in the computed table, labelled as computed.
 
 ## What could not be verified
 
-- **Bare metal, Intel, or another outer hypervisor.** Every number is KVM nested inside Hyper-V on one AMD host.
+- **Bare metal, Intel, or another outer hypervisor.** Every number is KVM nested inside another hypervisor on one AMD host.
 - **A real network between two hosts**, and so a real migration bandwidth: the link was a bridge inside one pod; larger guests and real links appear only in the computed table.
 - **A replicated volume under a live move**: no DRBD, dm-thin or epoch step was in the path. The disk-handover timeline shows where the step fits, not what it costs or whether DRBD's auto-promote accepts the 93 ms overlap.
 - **Guests larger than 3 GiB**: the pod's memory limit holds two copies of the guest during a migration.
@@ -343,7 +343,7 @@ Sentences to change (this note does not edit the ADRs):
 - **ADR 0019** (or ADR 0013), snapshots: add "A memory snapshot records the volume and epoch it was taken with, and a restore onto any other volume state is refused; restoring over a changed disk silently loses acknowledged commits (observed)."
 - **ADR 0013**, Consequences: "with resume in seconds" becomes "with resume in about 0.1 to 0.35 s from a local snapshot for a MicroVM instance (measured under nested virtualization)"; add "Firecracker cannot change vCPUs after boot or migrate; Cloud Hypervisor can hot-add vCPUs and memory and migrates live."
 - **design.md, Hypervisor:** answer: "Cloud Hypervisor. It migrates live (about 20 ms pause for a 1 to 3 GiB Postgres guest under write load, measured), hot-adds vCPUs and memory, and writes snapshots 5x faster than Firecracker; Firecracker restores faster (0.1 s against 0.2 to 0.35 s) but has no live migration."
-- **design.md, MicroVM default on cloud VMs:** answer: "Yes. Under nested virtualization (AMD, Hyper-V) Postgres kept its read-only throughput (115 to 123% of runc), lost about a third of commit-bound throughput on a shared virtual disk (rough), and random memory access ran at 80 to 86%; gVisor lost about half of read-only throughput on the same node."
+- **design.md, MicroVM default on cloud VMs:** answer: "Yes. Under nested virtualization (AMD) Postgres kept its read-only throughput (115 to 123% of runc), lost about a third of commit-bound throughput on a shared virtual disk (rough), and random memory access ran at 80 to 86%; gVisor lost about half of read-only throughput on the same node."
 - **design.md, Live move cutover:** answer: "Pre-copy is enough: the pause is the memory dirtied during the last pass at link speed plus about 10 ms (measured 17 to 84 ms for 1 to 3 GiB at up to 1 GiB/s of dirtying). Total time is guest RAM over link speed. A writer faster than the link never converges; the move must then be cancelled, not forced (a forced cutover paused for 4.5 s). Set `downtime_ms` to the pause budget; computed figures for 8 to 64 GiB are in the spike note."
 - **design.md, Vertical resize:** answer: "Memory grows live in both hypervisors (under 0.5 s), vCPUs only in Cloud Hypervisor (onlined by the guest agent); removing memory is slow or partial; `shared_buffers` needs a restart, so a move or restart is the only way to shrink."
 

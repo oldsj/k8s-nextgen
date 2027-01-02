@@ -1,5 +1,5 @@
 # The toolchain the spikes used on Linux (FOUNDATION.md, "The crates").
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

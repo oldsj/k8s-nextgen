@@ -97,7 +97,7 @@ ng-install = { path = "crates/ng-install" }
 
 openraft = { version = "=0.10.2", default-features = false, features = ["tokio-rt", "serde"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
+tokio = { version = "=1.55.0", features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -119,13 +119,13 @@ rustls-native-certs = "=0.8.5"
 
 # Named by later slices of M1 at the versions of PLAN.md, section 4. None is in the lock until a
 # crate names it. checks/deps.sh says which crate may.
-rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
+rustix = { version = "=1.1.7", default-features = false, features = ["std"] }
 hyper = { version = "=1.13.1", default-features = false }
 hyper-util = { version = "=0.1.22", default-features = false }
 http-body-util = "=0.1.5"
 # ng-confine's system-call filter, and the numbers of the calls.
 seccompiler = "=0.5.0"
-libc = { version = "=0.2.191", default-features = false }
+libc = { version = "=0.2.192", default-features = false }
 # ng-edge's allocator: the C library's keeps what a burst of connections took.
 tikv-jemallocator = { version = "=0.8.0", default-features = false }
 oci-client = { version = "=0.20.0", default-features = false }
